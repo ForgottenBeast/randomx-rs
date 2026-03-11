@@ -57,6 +57,7 @@ use bindings::{
     randomx_vm,
     randomx_vm_set_cache,
     randomx_vm_set_dataset,
+    RANDOMX_DATASET_ITEM_SIZE,
     RANDOMX_HASH_SIZE,
 };
 use bitflags::bitflags;
@@ -270,16 +271,20 @@ impl RandomXDataset {
     }
 
     /// Returns the values of the internal memory buffer of the `dataset` or an error on failure.
+    /// The dataset consists of items, each `RANDOMX_DATASET_ITEM_SIZE` (64) bytes.
     pub fn get_data(&self) -> Result<Vec<u8>, RandomXError> {
         let memory = unsafe { randomx_get_dataset_memory(self.inner.dataset_ptr) };
         if memory.is_null() {
             Err(RandomXError::Other("Could not get dataset memory".into()))
         } else {
-            let count = usize::try_from(self.inner.dataset_count)?;
-            let mut result: Vec<u8> = vec![0u8; count];
-            let n = usize::try_from(self.inner.dataset_count)?;
+            let item_count = usize::try_from(self.inner.dataset_count)?;
+            let item_size = usize::try_from(RANDOMX_DATASET_ITEM_SIZE)?;
+            let byte_count = item_count
+                .checked_mul(item_size)
+                .ok_or_else(|| RandomXError::Other("Dataset byte count overflow".to_string()))?;
+            let mut result: Vec<u8> = vec![0u8; byte_count];
             unsafe {
-                libc::memcpy(result.as_mut_ptr() as *mut c_void, memory, n);
+                libc::memcpy(result.as_mut_ptr() as *mut c_void, memory, byte_count);
             }
             Ok(result)
         }
@@ -485,7 +490,15 @@ impl RandomXVM {
 mod tests {
     use std::{ptr, sync::Arc};
 
-    use crate::{RandomXCache, RandomXCacheInner, RandomXDataset, RandomXDatasetInner, RandomXFlag, RandomXVM};
+    use crate::{
+        bindings::RANDOMX_DATASET_ITEM_SIZE,
+        RandomXCache,
+        RandomXCacheInner,
+        RandomXDataset,
+        RandomXDatasetInner,
+        RandomXFlag,
+        RandomXVM,
+    };
 
     #[test]
     fn lib_alloc_cache() {
@@ -529,6 +542,17 @@ mod tests {
         assert!(!memory.is_empty(), "Failed to get dataset memory");
         let vec = vec![0u8; memory.len()];
         assert_ne!(memory, vec);
+        // Verify the returned data has the correct size: item_count * RANDOMX_DATASET_ITEM_SIZE
+        let item_count = usize::try_from(RandomXDataset::count().unwrap()).unwrap();
+        let expected_bytes = item_count * usize::try_from(RANDOMX_DATASET_ITEM_SIZE).unwrap();
+        assert_eq!(
+            memory.len(),
+            expected_bytes,
+            "Expected {} bytes ({} items × 64), got {} bytes",
+            expected_bytes,
+            item_count,
+            memory.len()
+        );
         drop(dataset);
         drop(cache);
     }
